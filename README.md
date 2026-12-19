@@ -117,6 +117,19 @@ Derived one-way hop (`RTT / 2`): `SPSC-seq` **p50 = 66 ns / p99 = 111 ns** vs `s
 
 **Architectural finding:** In initial testing, Vyukov MPMC (`91.6 M msgs/s`, `135 ns` RTT) unexpectedly outperformed classic head/tail SPSC (`32.1 M msgs/s`, `192 ns` RTT). Profiling spin counts revealed why: classic SPSC splits `head_` and `slots_[i]` across two cache lines, causing 2 coherence hops per message in ping-pong and continuous RFO bouncing on the single `head_` cache line during streaming (triggering ~2M `_mm_pause()` empty spins, each ~36 ns on this hybrid Intel CPU). Adding `SpscSeqRingBuffer` to co-locate each slot's sequence atomic and 32B payload on one 64B cache line removed both the `head_` hotspot and CAS overhead — reaching **100.37 M msgs/s (10.0 ns/msg)**, **3.1× faster than classic SPSC** and **12.0× faster than `Mutex+CV`**, with zero batching.
 
+#### Trade-Off: Single-Hop Latency (`SPSC-seq`) vs. Batched Head Publication
+`SPSC-seq` optimizes for **single-hop, zero-batching latency** (1 coherence hop per message with no flush delay). When only bulk throughput matters and batch latency is acceptable, classic SPSC can defer updating the shared `head_` / `tail_` indices until every `K` items (calling an explicit `flush()` when bursts go quiet). In a separate lightweight micro-probe (`10M` `MarketTick` msgs, `Capacity = 1024`, pinned cores `0,2`, minimal consumer work `acc += t.seq` across 2 runs), batching showed that exact trade-off:
+
+| Variant | Throughput (M msgs/s) | Producer spins | Consumer spins | Trade-off |
+|---|---:|---:|---:|---|
+| Classic SPSC (publish every msg) | 39.05–39.24 | 58k–92k | 2.16M–2.19M | 2 cache-line hops + constant `head_` bouncing |
+| Classic SPSC (batch `head_` every 16) | 58.44–62.87 | 39k–66k | 1.73M–1.98M | Lower coherence traffic; up to 15-msg publish delay |
+| Classic SPSC (batch `head_` every 64) | 133.71–135.97 | 24k–67k | 599k | Amortizes `head_` bounces; up to 63-msg tail delay |
+| `MPMC Vyukov (pad=1)` | 95.49–95.55 | 33k–79k | 73k–122k | 1 hop/msg, pays `lock cmpxchg` CAS overhead |
+| **`SPSC-seq` (co-located cell, no batch)** | **171.85–173.31** | **29k–42k** | **45k–74k** | **1 hop/msg, zero batching, zero CAS** |
+
+> Note: these micro-probe figures use a lighter consumer loop (`acc += t.seq`) than Table 2 (`acc += t.seq ^ price_ticks`), so they are only comparable within this table. For very small packed payloads (e.g., 8 B integers), batched classic SPSC can overtake 64 B padded cells thanks to spatial cache-line prefetching—provided the workload can tolerate explicit flush/tail latency.
+
 ### 3. MPMC Vyukov Contention Scaling (`Capacity = 1024`, ~4M msgs)
 
 | Shape | `pad=1` (M msgs/s) | `pad=0` (M msgs/s) | Padding gain |
