@@ -121,9 +121,14 @@ public:
         not_full_.notify_all();
     }
 
+    std::size_t size_locked() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return head_ - tail_;
+    }
+
 private:
     Slot* slots_ = nullptr;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable not_empty_;
     std::condition_variable not_full_;
     std::size_t head_ = 0;

@@ -12,6 +12,10 @@ target_include_directories(lfq INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(lfq INTERFACE cxx_std_20)
 target_link_libraries(lfq INTERFACE Threads::Threads)
 
+if(UNIX AND NOT APPLE)
+    target_link_libraries(lfq INTERFACE rt)
+endif()
+
 if(MSVC)
     target_compile_options(lfq INTERFACE /W4 /O2 /permissive-)
 else()
@@ -30,6 +34,9 @@ target_link_libraries(bench_queues PRIVATE lfq)
 
 add_executable(telemetry_pipeline src/telemetry_pipeline.cpp)
 target_link_libraries(telemetry_pipeline PRIVATE lfq)
+
+add_executable(shm_pipeline src/shm_pipeline.cpp)
+target_link_libraries(shm_pipeline PRIVATE lfq)
 
 enable_testing()
 add_test(NAME queue_tests COMMAND test_queues)

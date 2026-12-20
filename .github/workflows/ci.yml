@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-memory-order:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enforce zero seq_cst in lock-free queue headers
+        run: |
+          if grep -rnE "memory_order_seq_cst" include/*.hpp | grep -v "atomic_signal_fence"; then
+            echo "ERROR: memory_order_seq_cst found in include/"
+            exit 1
+          fi
+          echo "OK: no memory_order_seq_cst on queue atomics"
+
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-release
+            cc: gcc
+            cxx: g++
+            build_type: Release
+            flags: ""
+          - name: clang-release
+            cc: clang
+            cxx: clang++
+            build_type: Release
+            flags: ""
+          - name: gcc-tsan
+            cc: gcc
+            cxx: g++
+            build_type: Debug
+            flags: "-fsanitize=thread -fno-omit-frame-pointer -O1"
+          - name: clang-tsan
+            cc: clang
+            cxx: clang++
+            build_type: Debug
+            flags: "-fsanitize=thread -fno-omit-frame-pointer -O1"
+          - name: gcc-asan-ubsan
+            cc: gcc
+            cxx: g++
+            build_type: Debug
+            flags: "-fsanitize=address,undefined -fno-omit-frame-pointer -O1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (${{ matrix.name }})
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+                -DCMAKE_CXX_FLAGS="${{ matrix.flags }}"
+      - name: Build (${{ matrix.name }})
+        run: cmake --build build -j
+      - name: Run unit & concurrency tests (${{ matrix.name }})
+        env:
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: ctest --test-dir build --output-on-failure
+      - name: Run cross-process shared-memory selftest (${{ matrix.name }})
+        if: matrix.build_type == 'Release'
+        run: ./build/shm_pipeline --role selftest --ticks 200000
